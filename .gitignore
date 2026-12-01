@@ -1,0 +1,7 @@
+# binary ที่ build ได้
+/uptime-checker
+*.exe
+dist
+
+# ความลับ
+.env
