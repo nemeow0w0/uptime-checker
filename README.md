@@ -86,4 +86,3 @@ go build -o uptime-checker .
 ```bash
 go build -ldflags "-X main.version=<commit sha>" -o uptime-checker .
 ```
-------------------------------------
