@@ -1,0 +1,99 @@
+# ── 1. Default-deny egress (ทุก pod ใน uptime) ──
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-egress
+  namespace: uptime
+spec:
+  podSelector: {}          # ทุก pod
+  policyTypes:
+    - Egress
+  # ไม่มี egress: = deny all egress
+
+---
+# ── 2. API: ออกได้แค่ db:5432 + DNS ──
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: api-egress
+  namespace: uptime
+spec:
+  podSelector:
+    matchLabels:
+      app: api
+  policyTypes:
+    - Egress
+  egress:
+    # → db
+    - to:
+        - podSelector:
+            matchLabels:
+              app: db
+      ports:
+        - protocol: TCP
+          port: 5432
+    # → DNS (kube-dns ใน kube-system)
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+
+---
+# ── 3. Checker: db:5432 + DNS + internet:443 (ยกเว้น internal IP) ──
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: checker-egress
+  namespace: uptime
+spec:
+  podSelector:
+    matchLabels:
+      app: checker
+  policyTypes:
+    - Egress
+  egress:
+    # → db
+    - to:
+        - podSelector:
+            matchLabels:
+              app: db
+      ports:
+        - protocol: TCP
+          port: 5432
+    # → DNS
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # → Internet:443 (⭐ ยกเว้น internal IP)
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8        # RFC1918 private
+              - 172.16.0.0/12     # RFC1918 private
+              - 192.168.0.0/16    # RFC1918 private
+              - 169.254.0.0/16    # Link-local (cloud metadata!)
+              - 127.0.0.0/8       # Loopback
+      ports:
+        - protocol: TCP
+          port: 443
+
+---
+# ── 4. DB: ไม่ออกไหนเลย (covered by default-deny) ──
