@@ -1,0 +1,71 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: uptime
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: api
+  template:
+    metadata:
+      labels:
+        app: api
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup:  65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: api
+          image:  ghcr.io/nemeow0w0/uptime-checker@sha256:0ca97b21319ff5799c104128d85973a34f9818788ef18144f52d4199f894f817
+          env:
+            - name: PGHOST
+              value: db
+            - name: PGUSER
+              value: uptime
+            - name: PGDATABASE
+              value: uptime
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: uptime-db
+                  key: PG_PASS
+          ports:
+            - containerPort: 8090
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 128Mi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8090
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: 8090
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: uptime
+spec:
+  selector:
+    app: api
+  ports:
+    - port: 8090
