@@ -24,6 +24,9 @@ spec:
         - podSelector:
             matchLabels:
               app: api
+        - podSelector:
+            matchLabels:
+              app: checker 
 
       ports:
         - port: 5432
