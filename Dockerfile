@@ -8,7 +8,8 @@ COPY go.sum ./
 RUN go mod download
 
 COPY . .
-RUN CGO_ENABLED=0 go build -o /uptime-checker .
+ARG COMMIT=dev
+RUN CGO_ENABLED=0 go build -ldflags="-s -w -X main.version=${COMMIT}" -o /uptime-checker .
 
 
 # ── Run stage ──
