@@ -1,7 +1,6 @@
 services:
   api:
-    build: ./
-    image: uptime-checker:dev
+    image: ghcr.io/nemeow0w0/uptime-checker@sha256:0ca97b21319ff5799c104128d85973a34f9818788ef18144f52d4199f894f817  # commit a070465
     environment:
       PGHOST: db
       PGUSER: uptime
@@ -33,7 +32,7 @@ services:
 
 
   checker: 
-    image: uptime-checker:dev
+    image: ghcr.io/nemeow0w0/uptime-checker@sha256:0ca97b21319ff5799c104128d85973a34f9818788ef18144f52d4199f894f817  # commit a070465
     command: ["check"]
     environment:
       PGHOST: db
