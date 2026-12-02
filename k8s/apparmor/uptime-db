@@ -1,6 +1,6 @@
 #include <tunables/global>
 
-# AppArmor profile for the TinyShop Postgres pod (k8s/db.yaml).
+# AppArmor profile for the uptime Postgres pod (k8s/db.yaml).
 # It is a copy of the containerd default profile, with one fix:
 # on Ubuntu 26.04 + k3s, processes in the pod get the label
 # "<profile>//&unconfined", so a rule with only "peer=<profile>"
@@ -24,13 +24,14 @@ profile uptime-db flags=(attach_disconnected,mediate_deleted) {
   signal (receive) peer=crun,
 
   # Processes inside this pod can signal each other.
-  # Second line = the fix for the "//&unconfined" label.
+  # Second line = the fix for the stacked label. The kernel sorts names
+  # A-Z, and "unconfined" < "uptime-db", so the label is "unconfined//&uptime-db".
   signal (send,receive) peer=uptime-db,
-  signal (send,receive) peer=uptime-db//&unconfined,
+  signal (send,receive) peer=unconfined//&uptime-db,
 
   # "ps" inside the pod can read other processes in the same pod.
   ptrace (trace,read,tracedby,readby) peer=uptime-db,
-  ptrace (trace,read,tracedby,readby) peer=uptime-db//&unconfined,
+  ptrace (trace,read,tracedby,readby) peer=unconfined//&uptime-db,
 
   # Same deny rules as the containerd default profile.
   deny @{PROC}/* w,
