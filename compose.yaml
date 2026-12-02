@@ -1,0 +1,52 @@
+services:
+  api:
+    build: ./
+    image: uptime-checker:dev
+    environment:
+      PGHOST: db
+      PGUSER: uptime
+      PGPASSWORD: ${PG_PASS}
+      PGDATABASE: uptime
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD","/services/uptime-checker", "health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    init: true
+    ports:
+      - "127.0.0.1:8090:8090"
+
+  db:
+    image: postgres:18.6-alpine3.24
+    environment:
+      POSTGRES_USER: uptime
+      POSTGRES_PASSWORD: ${PG_PASS}
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U uptime"]
+      interval: 5s
+      retries: 5
+
+
+  checker: 
+    image: uptime-checker:dev
+    command: ["check"]
+    environment:
+      PGHOST: db
+      PGUSER: uptime
+      PGPASSWORD: ${PG_PASS}
+      PGDATABASE: uptime
+      TARGETS: "https://example.com,https://nothing.invalid"
+      CHECK_INTERVAL: "60s"
+    depends_on:
+      db:
+        condition: service_healthy
+
+
+
+volumes:
+  pgdata:
