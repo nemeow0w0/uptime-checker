@@ -385,23 +385,90 @@ K8s จะค่อยๆ เปลี่ยน api ทีละตัว ระ
 
 ### Backup / Restore (K8s)
 
-> ⚠️ คำสั่งชุดนี้ใช้รูปแบบเดียวกับที่ซ้อมจริงในโปรเจกต์ fuel-api แต่**ยังไม่ได้ซ้อม restore กับโปรเจกต์นี้**
+ใช้สคริปต์ [scripts/backup-db.sh](scripts/backup-db.sh) รันบน lab01:
 
 ```bash
-mkdir -p -m 700 ~/backups
+./scripts/backup-db.sh
+```
+
+ได้ไฟล์ `~/backups/uptime/uptime-YYYYMMDD-HHMMSS.sql.gz`
+
+| env | ค่าเริ่มต้น | ความหมาย |
+|---|---|---|
+| `NAMESPACE` | `uptime` | namespace ของ db |
+| `BACKUP_DIR` | `$HOME/backups/uptime` | ที่เก็บไฟล์ |
+| `KEEP_DAYS` | `7` | ลบ backup ที่เก่ากว่ากี่วัน |
+
+สคริปต์กันปัญหาอะไรบ้าง:
+
+| ส่วนในสคริปต์ | กันอะไร |
+|---|---|
+| `set -o pipefail` | ถ้า `pg_dump` พังแต่ `gzip` ผ่าน ทั้งบรรทัดจะไม่จบด้วย exit 0 (ถ้าไม่มี จะได้ไฟล์เปล่า 20 byte ที่ดูเหมือน backup สำเร็จ) |
+| เขียนลง `.part` → `gzip -t` → `mv` | ไฟล์ทุกไฟล์ที่ได้ชื่อจริงคือไฟล์ที่เขียนครบและไม่เสีย ถ้าพังกลางทาง `trap` จะลบ `.part` ทิ้ง |
+| `umask 077` | ไฟล์ backup เป็นสิทธิ์ 600 อ่านได้แค่เจ้าของ |
+| `find -name 'uptime-*.sql.gz' -mtime +N -delete` | ลบเฉพาะ backup ของสคริปต์นี้ ไม่ลบไฟล์อื่นในโฟลเดอร์ |
+
+> ⚠️ ตอนนี้ backup อยู่บนเครื่องเดียวกับ db ถ้าเครื่องพัง backup จะหายไปด้วย (ยังไม่มีสำเนาไว้ที่อื่น)
+
+#### ซ้อม restore (ไม่แตะข้อมูลจริง)
+
+restore ลงฐานข้อมูลแยก `uptime_restore` แล้วเทียบจำนวนแถวกับของจริง:
+
+```bash
+latest=$(ls -1t ~/backups/uptime/uptime-*.sql.gz | head -1)
 ```
 
 ```bash
-kubectl exec deploy/db -n uptime -- pg_dump -U uptime -d uptime --clean --if-exists > ~/backups/uptime-$(date +%F).sql
+kubectl exec deploy/db -n uptime -- psql -U uptime -d postgres -c "CREATE DATABASE uptime_restore"
 ```
-
-ขนาดไฟล์ต้องไม่ใช่ 0 (`ls -l ~/backups`) Restore ต้องมี `-i` เพื่อส่งไฟล์เข้าไปใน pod (เปลี่ยนชื่อไฟล์ให้ตรงกับไฟล์จริง):
 
 ```bash
-kubectl exec -i deploy/db -n uptime -- psql -U uptime -d uptime < ~/backups/uptime-2026-12-02.sql
+zcat "$latest" | kubectl exec -i deploy/db -n uptime -- psql -U uptime -d uptime_restore -v ON_ERROR_STOP=1 -q
 ```
 
-ต้องใช้ `-U uptime` เพราะ db นี้ไม่มี user `postgres`
+```bash
+kubectl exec deploy/db -n uptime -- psql -U uptime -d uptime_restore -tAc "SELECT count(*), max(id) FROM checks"
+```
+
+เปลี่ยน `368` เป็น `max(id)` ที่ได้จากคำสั่งก่อนหน้า:
+
+```bash
+kubectl exec deploy/db -n uptime -- psql -U uptime -d uptime -tAc "SELECT count(*) FROM checks WHERE id <= 368"
+```
+
+จำนวนแถวต้องเท่ากัน ส่วนจำนวนแถวทั้งหมดของ db จริงจะมากกว่า เพราะ checker เขียนข้อมูลเพิ่มหลังจาก backup เสร็จ เสร็จแล้วลบฐานข้อมูลทดสอบ:
+
+```bash
+kubectl exec deploy/db -n uptime -- psql -U uptime -d postgres -c "DROP DATABASE uptime_restore"
+```
+
+| จุดที่พลาดง่าย | ผลที่เกิด |
+|---|---|
+| ลืม `-i` | ข้อมูลไม่ถูกส่งเข้า pod ได้ exit 0 แต่ไม่ได้ restore อะไรเลย (ลองแล้ว: `relation "checks" does not exist`) |
+| ไม่ใส่ `-v ON_ERROR_STOP=1` | psql ทำต่อแม้ SQL จะ error และจบด้วย exit 0 |
+| ใช้ `-U postgres` | db นี้ไม่มี user `postgres` ต้องใช้ `-U uptime` |
+
+#### กู้ข้อมูลจริง
+
+> ⚠️ ขั้นตอนนี้**ยังไม่ได้ซ้อม** ที่ซ้อมแล้วคือแบบ restore ลงฐานข้อมูลแยกด้านบน
+
+ต้องหยุดตัวที่เขียนข้อมูลก่อน เพราะ `DROP DATABASE` ทำไม่ได้ถ้ายังมีคนต่ออยู่ และถ้า api ต่อเข้ามาก่อน restore เสร็จ จะสร้างตาราง `checks` เปล่าขึ้นมาก่อน ทำให้ restore error
+
+```bash
+kubectl scale deploy/api -n uptime --replicas=0
+kubectl patch cronjob checker -n uptime -p '{"spec":{"suspend":true}}'
+```
+
+```bash
+kubectl exec deploy/db -n uptime -- psql -U uptime -d postgres -c "DROP DATABASE uptime"
+kubectl exec deploy/db -n uptime -- psql -U uptime -d postgres -c "CREATE DATABASE uptime"
+zcat "$latest" | kubectl exec -i deploy/db -n uptime -- psql -U uptime -d uptime -v ON_ERROR_STOP=1 -q
+```
+
+```bash
+kubectl patch cronjob checker -n uptime -p '{"spec":{"suspend":false}}'
+kubectl scale deploy/api -n uptime --replicas=2
+```
 
 ## การทดสอบ (ผลจริง)
 
@@ -454,6 +521,18 @@ kubectl exec -i deploy/db -n uptime -- psql -U uptime -d uptime < ~/backups/upti
 | api ยังต่อ db และ DNS ได้ | `kubectl debug` แล้ว `nc -zv db 5432` / `nslookup` | `open` / ตอบจาก `10.43.0.10` ✅ |
 | checker ยังออก internet ได้ | job หลังใส่ Egress | example.com `ok: true` ✅ |
 
+### สคริปต์ (2026-12-04)
+
+| ทดสอบ | วิธี | ผลที่ได้ |
+|---|---|---|
+| check-health ไม่ใส่ URL | `./scripts/check-health.sh` | แสดงวิธีใช้, exit 2 ✅ |
+| check-health หลาย URL | `/health`, `/nothing`, `https://nothing.invalid` | `OK 200` / `FAIL 404` / `FAIL 000`, `1/3 OK`, exit 1 ✅ |
+| backup | `./scripts/backup-db.sh` | `backup OK`, ไฟล์ `-rw-------` ✅ |
+| backup ที่ต้องพัง | `NAMESPACE=wrong ./scripts/backup-db.sh` | exit 1, ไม่มีไฟล์ใหม่ และไม่มี `.part` ค้าง ✅ |
+| ลบ backup เก่า | สร้างไฟล์ปลอมอายุ 10 วันด้วย `touch -d "10 days ago"` แล้วรันสคริปต์ | ไฟล์ปลอมถูกลบ ส่วนไฟล์ที่ชื่อไม่ตรง pattern ยังอยู่ ✅ |
+| ซ้อม restore | restore ลง `uptime_restore` | 368 แถว ตรงกับ `id <= 368` ใน db จริง (368/368), restore ใช้เวลา 0.135 วินาที ✅ |
+| restore ที่ลืม `-i` | ไม่ใส่ `-i` | exit 0 แต่ไม่มีตารางเลย (เป็นสาเหตุที่ต้องเทียบจำนวนแถวทุกครั้ง) ✅ |
+
 ## ปัญหาที่เคยเจอ
 
 | อาการ | สาเหตุ | แก้ |
@@ -465,6 +544,8 @@ kubectl exec -i deploy/db -n uptime -- psql -U uptime -d uptime < ~/backups/upti
 | policy กันอยู่แต่ได้ `refused` ไม่ใช่ timeout | NetworkPolicy ของ k3s ตอบกลับแบบ REJECT | แยกสาเหตุโดยเทียบกับ pod ที่ควรผ่าน |
 | pod ใหม่ถูกปฏิเสธครั้งแรก แล้วครั้งต่อไปผ่าน | k3s ใช้เวลาเล็กน้อยกว่ากฎจะมีผลกับ IP ของ pod ใหม่ | แอปลองต่อ db ใหม่อยู่แล้ว จึงไม่ต้องแก้ |
 | `kubectl debug` ขึ้น `Forbidden: violates PodSecurity` | profile เริ่มต้นขอ `SYS_PTRACE` | ใส่ `--profile=restricted` |
+| `pg_dump` ชื่อ db ผิด แต่ได้ exit 0 และไฟล์ 20 byte | exit code ของ pipe คือของคำสั่งตัวสุดท้าย (`gzip`) | `set -o pipefail` |
+| สคริปต์ขึ้น `Permission denied` หลัง `git pull` | commit ไฟล์จาก Windows เป็น `100644` | `git add --chmod=+x` แล้ว commit ใหม่ (ไม่ `chmod` บน lab01) |
 
 ## ความปลอดภัย
 
@@ -523,6 +604,10 @@ uptime-checker/
 ├── .dockerignore
 ├── compose.yaml                  # db + api + checker (image จาก GHCR ปักด้วย digest)
 ├── .github/workflows/ci.yml      # gitleaks -> build -> trivy -> SBOM -> push
+├── .gitattributes                # ไฟล์ .sh ใช้ LF เสมอ (กัน CRLF จาก Windows)
+├── scripts/
+│   ├── check-health.sh           # เช็ค URL หลายตัว, exit 1 ถ้ามีตัวไหนไม่ใช่ 200
+│   └── backup-db.sh              # pg_dump จาก pod -> .sql.gz + ลบ backup เก่า
 └── k8s/
     ├── namespace.yaml
     ├── db.yaml
